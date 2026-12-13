@@ -199,6 +199,10 @@ architecture rtl of USB_Top_Level is
     signal serial_errors_pending   : std_logic_vector(2 downto 0); -- (2) overrun, (1) parity, (0) framing, latched until reported
     signal serial_errors_sent      : std_logic_vector(2 downto 0); -- the bits carried by the notification awaiting ACK
     signal serial_pkt_in_flight    : std_logic;                    -- the packet awaiting ACK is a SERIAL_STATE notification
+    
+    signal tx_ending                : std_logic;            -- tx_complete seen, counting down the guard time
+    signal tx_holdoff               : unsigned(4 downto 0); -- guard time after tx_complete (32 clocks)
+    
 begin
 
     fpga_rst <= not(rst_counter(rst_counter'left));
@@ -271,20 +275,37 @@ begin
 
     PRE_TOKEN_PID <= rx_message(15 downto 8);
     
+    -- Our receiver also hears everything our transmitter sends. Ignore all received packets from the
+    -- start of a transmission until 32 clocks after tx_complete. Our own echo always completes within
+    -- that window, and the host's next packet can never complete inside it.
+    TxBlanking:process(fpga_rst, clk_48MHz)
+    begin
+        if fpga_rst = '1' then
+            transmitting_msg <= '0';
+            tx_ending        <= '0';
+            tx_holdoff       <= (others => '0');
+        elsif rising_edge(clk_48MHz) then
+            if tx_new_message_rdy = '1' then
+                transmitting_msg <= '1';
+                tx_ending        <= '0';
+            elsif tx_complete = '1' then
+                tx_ending        <= '1';
+                tx_holdoff       <= (others => '1');    -- 31 -> 32 clocks including the final one
+            elsif tx_ending = '1' then
+                if tx_holdoff = 0 then
+                    transmitting_msg <= '0';
+                    tx_ending        <= '0';
+                else
+                    tx_holdoff <= tx_holdoff - 1;
+                end if;
+            end if;
+        end if;
+    end process;
+    
     FilterRxMessage:process(clk_48MHz)
     begin
         if rising_edge(clk_48MHz) then
-            
-            -- When we transmit over USB with our transmitter, our receiver also picks up this message and asserts rx_new_message_rdy.
-            -- We want to discard this received message because this message was intended for the HOST (PC)
-            -- Therefore, we make a note of when our transmitter is active.
-            -- Then we use this signal to discard the next received message.
-            if tx_new_message_rdy = '1' then
-                transmitting_msg <= '1';
-            elsif rx_new_message_rdy = '1' then
-                transmitting_msg <= '0';
-            end if;
-            
+                        
             case PRE_TOKEN_PID is
                 when PID_TOKEN_SOF              => rx_msg_valid <= '0'; -- We dont need to respond to SOF packets.
                 when PID_TOKEN_HANDSHAKE_ACK    => rx_msg_valid <= '0'; -- We dont need to respond to ACK packets.
