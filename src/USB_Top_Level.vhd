@@ -66,6 +66,7 @@ architecture rtl of USB_Top_Level is
         SM_RESPOND_TO_CONTROL_IN_TOKEN,
         SM_SEND_ACK,             
         SM_SEND_NACK,
+        SM_NAK_AFTER_DATA,
         SM_SEND_STALL,
         SM_STALL_AFTER_DATA,
         SM_WAIT_FOR_TX_COMPLETE,
@@ -188,9 +189,11 @@ architecture rtl of USB_Top_Level is
     signal pkt_desc_addr       : unsigned(7 downto 0);   -- descriptor position at the start of this packet
     signal pkt_desc_sent       : unsigned(11 downto 0);
     
-    signal ep0_stall          : std_logic;  -- current control request is unsupported: STALL its next EP0 transaction
-    signal desc_pkt_in_flight : std_logic;  -- the packet awaiting ACK is a descriptor packet
+    signal ep0_stall            : std_logic;  -- current control request is unsupported: STALL its next EP0 transaction
+    signal desc_pkt_in_flight   : std_logic;  -- the packet awaiting ACK is a descriptor packet
             
+    signal rx_fifo_ready        : std_logic;
+    
 begin
 
     fpga_rst <= not(rst_counter(rst_counter'left));
@@ -460,7 +463,12 @@ begin
                         when PID_TOKEN_OUT => -- This when the PC(USB Host) wants to send some data to the FPGA (USB Device)
                             case TOKEN_ENDP Is
                                 when "0000" => SMState <= SM_STALL_AFTER_DATA;   -- OUT to EP0 outside a control transfer: wait for the host's data packet, then STALL it.
-                                when "0001" => SMState <= SM_GET_DATA_FROM_HOST; -- This is when we receive UART transmit data from the PC.
+                                when "0001" =>
+                                    if rx_fifo_ready = '1' then
+                                        SMState <= SM_GET_DATA_FROM_HOST; -- This is when we receive UART transmit data from the PC.
+                                    else
+                                        SMState <= SM_NAK_AFTER_DATA;     -- RX FIFO full: NAK so the host retries later.
+                                    end if;
                                 when others => SMState <= SM_STALL_AFTER_DATA;   -- No such OUT endpoint: wait for the host's data packet, then STALL it.
                             end case;
                             
@@ -568,7 +576,12 @@ begin
                                     end case;
                                 when PID_TOKEN_OUT =>
                                     case TOKEN_ENDP is
-                                        when "0001" => SMState <= SM_GET_DATA_FROM_HOST;
+                                        when "0001" =>
+                                            if rx_fifo_ready = '1' then
+                                                SMState <= SM_GET_DATA_FROM_HOST;
+                                            else
+                                                SMState <= SM_NAK_AFTER_DATA;
+                                            end if;
                                         when others => SMState <= SM_STALL_AFTER_DATA;
                                     end case;
                                 when others =>
@@ -654,6 +667,13 @@ begin
                     tx_message(7 downto 0) <= PID_TOKEN_HANDSHAKE_NACK;
                     tx_bits <= 8;
                     crc_bits <= 0;
+                    
+                when SM_NAK_AFTER_DATA =>
+                    -- The RX FIFO has no room. Wait for the host's data packet, discard it and NAK it.
+                    -- The host keeps the data and retries the OUT later.
+                    if rx_token_event = '1' then
+                        SMState <= SM_SEND_NACK;
+                    end if;
                     
                 when SM_SEND_STALL =>
                 -- Sending a STALL immediately ends the setup transfer for that request so we can go back to IDLE.
@@ -923,7 +943,8 @@ begin
         
         rd_en           => rx_fifo_rd_en,               -- Asserted to read a new byte out of the receive FIFO.
         dout            => rx_fifo_rd_data,             -- This is the read data byte. Dout is valid 1 cycle after rd_en is asserted. 
-        empty           => rx_fifo_empty                -- Asserted if there's no more data in the rx fifo.
+        empty           => rx_fifo_empty,               -- Asserted if there's no more data in the rx fifo.
+        ready           => rx_fifo_ready
     );
     
 end rtl;

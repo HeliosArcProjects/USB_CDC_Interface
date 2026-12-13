@@ -18,7 +18,8 @@ port(
     
     rd_en       : in std_logic; -- Asserted when we have read a data item from the FIFO
     dout        : out std_logic_vector(DATA_WIDTH-1 downto 0);
-    empty       : out std_logic -- Is asserted if there are no items in the FIFO
+    empty       : out std_logic; -- Is asserted if there are no items in the FIFO
+    level       : out integer range 0 to DEPTH+1   -- number of items currently in the FIFO
 );
 end entity;
 
@@ -33,11 +34,13 @@ architecture rtl of fifo_simple is
     signal wptr                     : unsigned(ADDRESS_BITS-1 downto 0); -- Is the location where we will be writing the next element
     signal rptr                     : unsigned(ADDRESS_BITS-1 downto 0); -- Is the location where we are reading the current element
     signal count                    : integer range 0 to DEPTH+1; -- Represents the number of items in our buffer
-
+    signal fifo_level               : integer range 0 to DEPTH+1;
+    
 begin
     
     full <= '1' when count = DEPTH else '0';
     empty <= '1' when count = 0 else '0';
+    level <= count;
     
     FIFO:process(clk)
     begin

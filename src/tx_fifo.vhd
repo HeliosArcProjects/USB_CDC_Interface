@@ -66,7 +66,8 @@ begin
                     
         rd_en       => fifo_rd_en,
         dout        => fifo_rd_data,
-        empty       => fifo_rd_empty
+        empty       => fifo_rd_empty,
+        level       => open
     );
 
     TxStateMachine:process(rst, clk)

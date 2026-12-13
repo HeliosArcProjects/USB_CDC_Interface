@@ -21,7 +21,8 @@ entity rx_fifo is
         
         rd_en           : in std_logic;
         dout            : out std_logic_vector(7 downto 0);
-        empty           : out std_logic
+        empty           : out std_logic;
+        ready           : out std_logic   -- '1' when a full packet (INPUT_DATA_WIDTH/8 bytes) can be accepted
     );
 end entity;
 
@@ -38,7 +39,8 @@ architecture rtl of rx_fifo is
     signal fifo_wr_en           : std_logic;
     signal bytes_to_write       : unsigned(6 downto 0);
     signal din_latched          : std_logic_vector(INPUT_DATA_WIDTH-1 downto 0);
-
+    signal fifo_level           : integer range 0 to DEPTH+1;
+    
 begin
 
     SimpleFIFO : entity fifo_simple
@@ -56,7 +58,8 @@ begin
         
         rd_en       => rd_en,
         dout        => dout, 
-        empty       => empty
+        empty       => empty,
+        level       => fifo_level
     );
 
 
@@ -68,7 +71,7 @@ begin
             din_latched <= (others => '0');
             bytes_to_write <= (others => '0');
         elsif rising_edge(clk) then
-        
+            
             if wr_en = '1' then
                 din_latched <= din;
             elsif fifo_wr_en = '1' then
@@ -79,6 +82,14 @@ begin
                 when SM_IDLE =>
                     fifo_wr_en <= '0';
                     bytes_to_write <= bytes;
+                    
+                    -- '1' when idle and there is room for a full packet (INPUT_DATA_WIDTH/8 bytes).
+                    if (DEPTH - fifo_level) >= (INPUT_DATA_WIDTH/8) then
+                        ready <= '1';
+                    else
+                        ready <= '0';
+                    end if;
+            
                     if wr_en = '1' and bytes /= 0 then
                         SMState <= SM_WRITE_BYTE;
                     end if;
