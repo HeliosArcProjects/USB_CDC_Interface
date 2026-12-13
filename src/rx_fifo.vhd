@@ -79,7 +79,7 @@ begin
                 when SM_IDLE =>
                     fifo_wr_en <= '0';
                     bytes_to_write <= bytes;
-                    if wr_en = '1' then
+                    if wr_en = '1' and bytes /= 0 then
                         SMState <= SM_WRITE_BYTE;
                     end if;
                     
