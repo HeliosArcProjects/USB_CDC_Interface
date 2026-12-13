@@ -92,7 +92,15 @@ begin
                     
                     
                 when RECEIVING =>
-                    count <= count + 1;
+                    -- Re-align the bit timing on every line transition, so clock differences between
+                    -- the host and us can only build up between transitions (at most 7 bits apart,
+                    -- thanks to bit stuffing). dly1 /= dly2 means a transition has just reached dly2;
+                    -- loading "11" makes the next sample (count = "00") land 2 clocks later, mid-bit.
+                    if usb_diff_dly1 /= usb_diff_dly2 then
+                        count <= "11";
+                    else
+                        count <= count + 1;
+                    end if;
                     
                     sample_clk_int <= not(count(1)) and not(count(0)) and not(usb_se0_dly2);
                     
