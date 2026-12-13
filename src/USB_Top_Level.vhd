@@ -341,14 +341,18 @@ begin
     PID_Toggle:process(fpga_rst, clk_48MHz)
     begin
         if fpga_rst = '1' then
-        -- All endpoint data PIDs must default to DATA1 on reset.
+        -- EP0 starts at DATA1. Bulk/interrupt endpoints (EP1, EP2) must start at DATA0 (USB 2.0 9.4.7).
             DATA_PID_EP0 <= PID_TOKEN_DATA1;
-            DATA_PID_EP1 <= PID_TOKEN_DATA1;
-            DATA_PID_EP2 <= PID_TOKEN_DATA1;
+            DATA_PID_EP1 <= PID_TOKEN_DATA0;
+            DATA_PID_EP2 <= PID_TOKEN_DATA0;
         elsif rising_edge(clk_48MHz) then
         
-            -- Each time the FPGA receives an ACK from the HOST, we need to toggle the corresponding end point data PID 
-            if ack_received = '1' then
+            -- SET_CONFIGURATION resets the EP1/EP2 data PIDs to DATA0 (USB 2.0 9.4.7).
+            -- Otherwise, each time the FPGA receives an ACK from the HOST, we toggle the corresponding end point data PID.
+            if SMState = SM_SET_CONFIGURATION then
+                DATA_PID_EP1 <= PID_TOKEN_DATA0;
+                DATA_PID_EP2 <= PID_TOKEN_DATA0;
+            elsif ack_received = '1' then
                 case TOKEN_ENDP is
                     when "0001" => if DATA_PID_EP1 = PID_TOKEN_DATA1 then DATA_PID_EP1 <= PID_TOKEN_DATA0; else DATA_PID_EP1 <= PID_TOKEN_DATA1; end if;
                     when "0010" => if DATA_PID_EP2 = PID_TOKEN_DATA1 then DATA_PID_EP2 <= PID_TOKEN_DATA0; else DATA_PID_EP2 <= PID_TOKEN_DATA1; end if;
