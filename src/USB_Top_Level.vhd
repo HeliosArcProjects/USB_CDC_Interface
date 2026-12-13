@@ -179,6 +179,13 @@ architecture rtl of USB_Top_Level is
     -------------------
     signal bConfigurationValue              : std_logic_vector(7 downto 0);
     
+    
+    signal ack_received        : std_logic;  -- 1-cycle pulse: host ACKed our data packet
+    signal replay_token        : std_logic;  -- 1-cycle pulse: re-deliver a token that arrived while waiting for ACK
+    signal rx_token_event      : std_logic;
+    signal pop_tx_fifo_on_ack  : std_logic;  -- the packet in flight came from the TX FIFO
+    signal pkt_desc_addr       : unsigned(7 downto 0);   -- descriptor position at the start of this packet
+    signal pkt_desc_sent       : unsigned(11 downto 0);
             
 begin
 
@@ -323,6 +330,7 @@ begin
         
    
     Setup_Direction <= Setup_Data_Packet_bmRequestType(7); -- 0 = Host To Device (Control Out Transfer), 1 = Device To Host (Control In Transfer)
+    rx_token_event  <= process_new_rx_msg or replay_token;
     
     -- For GET DESCRIPTOR requests, we interpret the Setup_Data_Packet_wValue in the following way :
     -- See 9.4.3 of the USB_2.0.pdf document
@@ -340,7 +348,7 @@ begin
         elsif rising_edge(clk_48MHz) then
         
             -- Each time the FPGA receives an ACK from the HOST, we need to toggle the corresponding end point data PID 
-            if rx_ack = '1' then
+            if ack_received = '1' then
                 case TOKEN_ENDP is
                     when "0001" => if DATA_PID_EP1 = PID_TOKEN_DATA1 then DATA_PID_EP1 <= PID_TOKEN_DATA0; else DATA_PID_EP1 <= PID_TOKEN_DATA1; end if;
                     when "0010" => if DATA_PID_EP2 = PID_TOKEN_DATA1 then DATA_PID_EP2 <= PID_TOKEN_DATA0; else DATA_PID_EP2 <= PID_TOKEN_DATA1; end if;
@@ -353,7 +361,7 @@ begin
             -- in case we are receiving a setup token (which means we are about to start a control transfer).
             if SMState = SM_WAIT_FOR_SETUP_REQUEST_DATA_PACKET then
                 DATA_PID_EP0 <= PID_TOKEN_DATA1;
-            elsif rx_ack = '1' then
+            elsif ack_received = '1' then
                 case TOKEN_ENDP is
                     when "0000" => if DATA_PID_EP0 = PID_TOKEN_DATA1 then DATA_PID_EP0 <= PID_TOKEN_DATA0; else DATA_PID_EP0 <= PID_TOKEN_DATA1; end if;
                     when others =>
@@ -404,8 +412,17 @@ begin
             
             bConfigurationValue <= (others => '0');
             
+            ack_received  <= '0';
+            replay_token  <= '0';
+            pop_tx_fifo_on_ack <= '0';
+            pkt_desc_addr <= (others => '0');
+            pkt_desc_sent <= (others => '0');
         elsif rising_edge(clk_48MHz) then
-            
+            -- These signals should default to zero.
+            tx_fifo_rd_en <= '0';
+            ack_received  <= '0';
+            replay_token  <= '0';
+
             -- This case statement is to help with substraction so that we can avoid negative overflow.
             -- We want to subtract 4 from rx_bytes_in_message.
             -- If rx_bytes_in_message is more than 4, we are OK - we dont need to worry about negative overflow.
@@ -418,9 +435,8 @@ begin
             case SMState is
                 
                 when SM_IDLE =>
-                    MY_USB_ADDRESS <= MY_LATCHED_USB_ADDRESS; -- We are only allowed to use the NEW address at the end of a control transfer.
                     SMNextState <= SM_IDLE; -- We want to ensure the default next state is IDLE.
-                    if process_new_rx_msg = '1' then
+                    if rx_token_event = '1' then
                         SMState <= SM_DECODE_PID;
                     end if;
                 
@@ -460,7 +476,7 @@ begin
                     Setup_Data_Packet_wLength <= rx_message(79 downto 64); -- Offset 4
                     
                     SMNextState <= SM_PROCESS_SETUP_REQUEST;
-                    if process_new_rx_msg = '1' then
+                    if rx_token_event = '1' then
                         SMState <= SM_SEND_ACK;
                     end if;
                 
@@ -522,7 +538,7 @@ begin
                 
                 when SM_WAIT_CONTROL_TRANSFER =>
                     SMNextState <= SM_WAIT_CONTROL_TRANSFER;
-                    if process_new_rx_msg = '1' then
+                    if rx_token_event = '1' then
                         case TOKEN_PID is
                             when PID_TOKEN_OUT =>
                                 case Setup_Direction is
@@ -554,7 +570,7 @@ begin
                     case Setup_Direction Is
                         when DIR_IN => -- For control input transfers
                             -- We should wait here until we get a DATA_0/DATA_1 packet from the host before sending the ACK
-                            if process_new_rx_msg = '1' then
+                            if rx_token_event = '1' then
                                 SMState <= SM_SEND_ACK;
                             end if;
                         when DIR_OUT => -- We are terminating a control output transfer
@@ -564,7 +580,7 @@ begin
                 
                 when SM_RESPOND_TO_CONTROL_OUT_TOKEN =>
                 -- We are waiting for a further data packet from the host (PC)
-                    if process_new_rx_msg = '1' then
+                    if rx_token_event = '1' then
                         case Setup_Data_Packet_bRequest is
                             when USB_bRQST_CDC_SET_LINE_CODING => SMState <= SM_SET_LINE_CODING;
                             when USB_bRQST_SET_DESCRIPTOR => SMState <= SM_SEND_ACK;
@@ -624,6 +640,8 @@ begin
                     crc_bits <= 16;
                     
                 when SM_GET_DESCRIPTOR =>
+                    pkt_desc_addr <= descriptor_addr;        -- get the value before the +1 prefetch
+                    pkt_desc_sent <= descriptor_bytes_sent;
                     descriptor_addr <= descriptor_addr + 1; -- Start incrementing the address here as the ROM has a 1 cycle latency from address to DOUT
                     descriptor_bytes_collected_this_packet <= 0;
                     tx_message(7 downto 0) <= DATA_PID_EP0;
@@ -743,32 +761,45 @@ begin
                     if tx_fifo_empty = '0' then
                         -- We reach here when we have some data in the FIFO
                         tx_bits <= 8 + to_integer(tx_fifo_bits); -- We add the number of valid bits in tx_fifo_bits with 8 to calculate the tx_bits
-                        tx_fifo_rd_en <= '1'; -- We assert fifo read enable to allow the FIFO to update its pointers.
+                        pop_tx_fifo_on_ack <= '1'; -- We assert fifo read enable to allow the FIFO to update its pointers.
                     else
                     -- We reach here when the FIFO is empty -> no data available.
                         tx_bits <= 8; -- We are simply sending a data packet with only the DATA1 PID value and no bytes in the data field. This is a zero length packet.
+                        pop_tx_fifo_on_ack <= '0';
                     end if;
 
                 when SM_GET_DATA_FROM_HOST =>
                     -- The data from the host is now available in rx_message.
                     -- All we have to do is to now store this data in teh RX FIFO.
                     -- Therefore, we need to pulse the rx_fifo_wen signal.
-                    if process_new_rx_msg = '1' then 
+                    if rx_token_event = '1' then 
                         SMState <= SM_SEND_ACK;
                         SMNextState <= SM_IDLE;
                         rx_fifo_wen <= '1';
                     end if;
                 
                 when SM_WAIT_FOR_ACK_FROM_HOST =>
-                    -- Here we wait for an ACK, NACK or STALL from the host.
-                    -- And then we return to the state assigned to the SMNextState signal.
                     tx_new_message_rdy <= '0';
-                    tx_fifo_rd_en <= '0';
-                    if rx_ack = '1' or rx_nack = '1' or rx_stall = '1' then
-                        SMState <= SMNextState;
+
+                    if rx_ack = '1' then
+                        -- Host has the packet: commit it.
+                        ack_received       <= '1';                -- toggles the data PID
+                        tx_fifo_rd_en      <= pop_tx_fifo_on_ack; -- release the FIFO word only now
+                        pop_tx_fifo_on_ack <= '0';
+                        MY_USB_ADDRESS     <= MY_LATCHED_USB_ADDRESS; -- see note below
+                        SMState            <= SMNextState;
+
+                    elsif process_new_rx_msg = '1' then
+                        -- A token instead of an ACK: the host did not get our packet
+                        -- (or we missed its ACK). Undo progress, keep the toggle,
+                        -- and pass the token to the state that handles it.
+                        descriptor_addr       <= pkt_desc_addr;
+                        descriptor_bytes_sent <= pkt_desc_sent;
+                        pop_tx_fifo_on_ack    <= '0';
+                        replay_token          <= '1';
+                        SMState               <= SMNextState;
                     end if;
                 
-
                 when SM_ERROR =>
                     SMState <= SM_SEND_STALL;
                     
