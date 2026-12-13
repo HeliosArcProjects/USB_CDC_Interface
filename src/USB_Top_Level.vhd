@@ -444,10 +444,11 @@ begin
             
             descriptor_bytes_collected_this_packet <= 0;
             
-            UARTBaudRate <= (others => '0');
-            UARTStopBits <= (others => '0');
-            UARTParity <= (others => '0');
-            UARTDataBits <= (others => '0');
+            -- Default line coding until the host sends SET_LINE_CODING: 115200 baud, 8N1 (PSTN 1.2 Table 17).
+            UARTBaudRate <= x"0001C200";   -- dwDTERate   = 115200
+            UARTStopBits <= x"00";         -- bCharFormat = 1 stop bit
+            UARTParity   <= x"00";         -- bParityType = none
+            UARTDataBits <= x"08";         -- bDataBits   = 8
             
             Setup_Data_Packet_bmRequestType <= (others => '0');
             Setup_Data_Packet_bRequest <= (others => '0');
