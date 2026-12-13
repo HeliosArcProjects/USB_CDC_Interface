@@ -103,7 +103,7 @@ architecture rtl of Descriptor_ROM is
         58  => x"05",           -- bDescriptorType -> 0x05 -> Means this is an endpoint DESCRIPTOR
         59  => x"82",           -- bEndPointAddress : 0x82 means that this is an IN endpoint, with an address of 0x2
         60  => x"03",           -- bmAttributes -> Interrupt Endpoint -> Table 9-13 of the USB 2.0 Spec
-        61  => x"08",           -- wMaxPacketSize LSB --
+        61  => x"10",           -- wMaxPacketSize LSB -- 16 bytes, so the 10-byte SERIAL_STATE notification fits in one packet
         62  => x"00",           -- wMaxPacketSize MSB --
         63  => x"10",           -- bInterval - We tell the host to poll this endpoint every 16ms.
         

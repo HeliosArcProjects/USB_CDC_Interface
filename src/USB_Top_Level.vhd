@@ -1,6 +1,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use ieee.math_real.all;
 
 library work;
 use work.all;
@@ -44,8 +45,9 @@ port
 end entity;
 
 architecture rtl of USB_Top_Level is
-
-    constant USB_TX_BUFFER_BYTES    : integer := USB_BUFFER_SIZE + 1; -- Add 1 because we need to send the PID byte as well.
+    
+    constant SERIAL_STATE_BYTES     : integer := 10; -- CDC SERIAL_STATE notification: 8-byte header + 2-byte bitmap
+    constant USB_TX_BUFFER_BYTES    : integer := integer(realmax(real(SERIAL_STATE_BYTES), real(USB_BUFFER_SIZE))) + 1; -- + 1 for the PID byte
     constant USB_RX_BUFFER_BYTES    : integer := USB_BUFFER_SIZE + 2; -- Add 2 because we need to receive all data bytes + PID byte + the Sync Byte.
     constant DIR_OUT                : std_logic := '0'; -- Control out transfer where data flows from the host to device
     constant DIR_IN                 : std_logic := '1'; -- Control out transfer where data flows from the device to host
@@ -194,6 +196,9 @@ architecture rtl of USB_Top_Level is
             
     signal rx_fifo_ready        : std_logic;
     
+    signal serial_errors_pending   : std_logic_vector(2 downto 0); -- (2) overrun, (1) parity, (0) framing, latched until reported
+    signal serial_errors_sent      : std_logic_vector(2 downto 0); -- the bits carried by the notification awaiting ACK
+    signal serial_pkt_in_flight    : std_logic;                    -- the packet awaiting ACK is a SERIAL_STATE notification
 begin
 
     fpga_rst <= not(rst_counter(rst_counter'left));
@@ -431,11 +436,18 @@ begin
             
             ep0_stall          <= '0';
             desc_pkt_in_flight <= '0';
+            
+            serial_errors_pending <= (others => '0');
+            serial_errors_sent    <= (others => '0');
+            serial_pkt_in_flight  <= '0';
         elsif rising_edge(clk_48MHz) then
             -- These signals should default to zero.
             tx_fifo_rd_en <= '0';
             ack_received  <= '0';
             replay_token  <= '0';
+            
+            -- Latch UART error events until a SERIAL_STATE notification carrying them is ACKed.
+            serial_errors_pending <= serial_errors_pending or (bOverrun & bParity & bFraming);
 
             -- This case statement is to help with substraction so that we can avoid negative overflow.
             -- We want to subtract 4 from rx_bytes_in_message.
@@ -812,27 +824,32 @@ begin
                     crc_bits <= 16;
                 
                 when SM_SEND_SERIAL_STATUS =>
-                    SMState <= SM_WAIT_FOR_ACK_FROM_HOST;
-                    tx_new_message_rdy <= '1';
-                    tx_message(7 downto 0) <= DATA_PID_EP2;
-                    
-                    tx_message(8) <= '0'; -- bRxCarrier
-                    tx_message(9) <= '0'; -- bTxCarrier
-                    tx_message(10) <= '0'; -- bBreak
-                    tx_message(11) <= '0'; -- bRingSignal
-                    tx_message(12) <= bFraming;
-                    tx_message(13) <= bParity;
-                    tx_message(14) <= bOverrun;
-                    tx_message(23 downto 15) <= (others => '0');
-
-                    tx_bits <= 24;
-                    crc_bits <= 16;
+                    if serial_errors_pending = "000" then
+                        -- Nothing to report: NAK the interrupt endpoint.
+                        SMState <= SM_SEND_NACK;
+                    else
+                        -- CDC SERIAL_STATE notification (PSTN 1.2, 6.5.4): 8-byte header + 2-byte UART state bitmap.
+                        SMState <= SM_WAIT_FOR_ACK_FROM_HOST;
+                        tx_new_message_rdy <= '1';
+                        tx_message(7 downto 0)   <= DATA_PID_EP2;
+                        tx_message(15 downto 8)  <= x"A1";  -- bmRequestType
+                        tx_message(23 downto 16) <= x"20";  -- bNotification = SERIAL_STATE
+                        tx_message(39 downto 24) <= x"0000"; -- wValue
+                        tx_message(55 downto 40) <= x"0000"; -- wIndex = communication interface 0
+                        tx_message(71 downto 56) <= x"0002"; -- wLength = 2 (little endian: 02 00)
+                        tx_message(79 downto 72) <= '0' & serial_errors_pending & "0000"; -- bit6 bOverRun, bit5 bParity, bit4 bFraming
+                        tx_message(87 downto 80) <= x"00";
+                        tx_bits  <= 88;
+                        crc_bits <= 16;
+                        serial_errors_sent   <= serial_errors_pending;
+                        serial_pkt_in_flight <= '1';
+                    end if;
                 
                 when SM_SEND_DATA_TO_HOST =>
                     SMState <= SM_WAIT_FOR_ACK_FROM_HOST;
                     tx_new_message_rdy <= '1';
                     tx_message(7 downto 0) <= DATA_PID_EP1;
-                    tx_message(tx_message'left downto 8) <= tx_fifo_rd_data;
+                    tx_message(8 + tx_fifo_rd_data'length - 1 downto 8) <= tx_fifo_rd_data;
                     crc_bits <= 16;
                     
                     if tx_fifo_empty = '0' then
@@ -867,7 +884,13 @@ begin
                         desc_pkt_in_flight <= '0';
                         MY_USB_ADDRESS     <= MY_LATCHED_USB_ADDRESS; -- New address takes effect only when the status stage is ACKed (USB 2.0 9.4.6)
                         SMState            <= SMNextState;
-
+                        
+                        if serial_pkt_in_flight = '1' then
+                            -- Clear only the bits that were reported. Keep any new error, including one arriving this cycle.
+                            serial_errors_pending <= (serial_errors_pending and not serial_errors_sent) or (bOverrun & bParity & bFraming);
+                        end if;
+                        serial_pkt_in_flight <= '0';
+                        
                     elsif process_new_rx_msg = '1' then
                         -- A token instead of an ACK: the host did not get our packet
                         -- (or we missed its ACK). Undo progress, keep the toggle,
@@ -878,6 +901,7 @@ begin
                             descriptor_addr       <= pkt_desc_addr;
                             descriptor_bytes_sent <= pkt_desc_sent;
                         end if;
+                        serial_pkt_in_flight <= '0';
                         desc_pkt_in_flight <= '0';
                         pop_tx_fifo_on_ack <= '0';
                         replay_token       <= '1';
