@@ -22,8 +22,8 @@ port
     crc_bits                        : in integer; -- this is the number of CRC bits to add to the message. either 0 or 16.
     tx_complete                     : out std_logic; -- This is asserted (goes high) when the USB transmitter has completed an operation.
     
-    usb_dp                          : inout std_logic;  -- USB D+ line
-    usb_dm                          : inout std_logic   -- USB D- line
+    usb_dp                          : out std_logic;  -- USB D+ line
+    usb_dm                          : out std_logic   -- USB D- line
 
 );
 end entity;
@@ -75,8 +75,15 @@ architecture rtl of USB_TX is
    
     signal SMState                      : SMState_type;
     
+    signal dp_q                         : std_logic;  -- D+ value we drive when enabled
+    signal dm_q                         : std_logic;  -- D- value we drive when enabled
+    signal usb_oe                       : std_logic;  -- '1' = we are driving the bus
+    
 begin
 
+    usb_dp <= dp_q when usb_oe = '1' else 'Z';
+    usb_dm <= dm_q when usb_oe = '1' else 'Z';
+    
     CRC_GEN: entity USBCRC16
     port map
     (
@@ -156,19 +163,26 @@ begin
     DriveUSBBus:process(rst, clk_48MHz)
     begin
         if rst = '1' then
-            usb_dp <= '0';
-            usb_dm <= '0';
+            -- Off the bus, with the line state parked at J (D+ high, D- low: full-speed idle).
+            usb_oe <= '0';
+            dp_q   <= '1';
+            dm_q   <= '0';
         elsif rising_edge(clk_48MHz) then    
             
             if TimePulse(4) = '1' then
                 
                 case TheNewBit is
-                    when USB_BIT_TRISTATE   => usb_dp <= 'Z'; usb_dm <= 'Z';
-                    when USB_BIT_SE0        => usb_dp <= '0'; usb_dm <= '0';
-                    when USB_BIT_ONE        => -- Keep the previous state of usb_dp & usb_dm
-                    when USB_BIT_ZERO       => usb_dp <= not(usb_dp); usb_dm <= not(usb_dm);
-                    when USB_BIT_BUS_IDLE   => usb_dp <= '1'; usb_dm <= '0';
-                    when others             => usb_dp <= 'Z'; usb_dm <= 'Z';
+                    when USB_BIT_TRISTATE   =>
+                        -- Release the bus. Park at J so the next packet's first bit (a sync ZERO)
+                        -- toggles J -> K without reading the pins.
+                        usb_oe <= '0';
+                        dp_q   <= '1';
+                        dm_q   <= '0';
+                    when USB_BIT_SE0        => usb_oe <= '1'; dp_q <= '0';       dm_q <= '0';
+                    when USB_BIT_ONE        => usb_oe <= '1';                    -- NRZI: no transition
+                    when USB_BIT_ZERO       => usb_oe <= '1'; dp_q <= not(dp_q); dm_q <= not(dm_q); -- NRZI: transition
+                    when USB_BIT_BUS_IDLE   => usb_oe <= '1'; dp_q <= '1';       dm_q <= '0';    -- drive J after the EOP
+                    when others             => usb_oe <= '0';
                 end case;
 
             end if;
