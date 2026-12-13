@@ -652,9 +652,16 @@ begin
                     tx_bits <= 8;
                     
                     case Descriptor_Type_Requested is
-                        when W_VAL_GET_DEVICE_DESCRIPTOR            => SMState <= SM_GET_THE_DESCRIPTOR;
-                        when W_VAL_GET_CONFIGURATION_DESCRIPTOR     => SMState <= SM_GET_THE_DESCRIPTOR;
-                        when W_VAL_GET_STRING_DESCRIPTOR            => SMState <= SM_GET_THE_DESCRIPTOR;
+                        when W_VAL_GET_DEVICE_DESCRIPTOR | W_VAL_GET_CONFIGURATION_DESCRIPTOR | W_VAL_GET_STRING_DESCRIPTOR =>
+                            if descriptor_bytes_sent > descriptor_size or descriptor_bytes_sent > unsigned(Setup_Data_Packet_wLength(11 downto 0)) then
+                            -- All bytes were already sent and the last packet was a full 8 bytes, so the host is asking
+                            -- for more. Answer with a zero length packet to end the data stage.
+                                SMState <= SM_WAIT_FOR_ACK_FROM_HOST;
+                                tx_new_message_rdy <= '1';
+                                crc_bits <= 16;
+                            else
+                                SMState <= SM_GET_THE_DESCRIPTOR;
+                            end if;
                         when W_VAL_GET_DEVICE_QUALIFIER             => SMState <= SM_SEND_STALL;
                         when others                                 => SMState <= SM_ERROR;
                     end case;
