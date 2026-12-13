@@ -130,7 +130,8 @@ begin
                 when SM_WAIT_FOR_DATA_FROM_PC =>
                     tx_fifo_wr_en <= '0';
                     rx_fifo_rd_en <= '0';
-                    if rx_fifo_empty = '0' then
+                    -- Only move a byte when there is one to read and room to write it.
+                    if rx_fifo_empty = '0' and tx_fifo_full = '0' then
                         SMState <= SM_TRANSMIT_DATA_TO_PC;
                     end if;
                 

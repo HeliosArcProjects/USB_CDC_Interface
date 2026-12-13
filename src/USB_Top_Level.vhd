@@ -559,7 +559,7 @@ begin
                             case Descriptor_Index_Requested(1 downto 0) is
                                 when "00"                           => descriptor_addr <= x"64"; descriptor_size <= x"004"; -- Language ID String
                                 when "01"                           => descriptor_addr <= x"6E"; descriptor_size <= x"00A"; -- Manufacturer String
-                                when "10"                           => descriptor_addr <= x"8C"; descriptor_size <= x"016"; -- Product String
+                                when "10"                           => descriptor_addr <= x"8C"; descriptor_size <= x"012"; -- Product String
                                 when "11"                           => descriptor_addr <= x"AA"; descriptor_size <= x"008"; -- Serial Number String
                                 when others =>
                             end case;

@@ -160,29 +160,25 @@ architecture rtl of Descriptor_ROM is
         118 => x"41",           -- A
         119 => x"00",           -- ^ MSB
 
-        -- STRING DESCRIPTOR AT STRING INDEX 2 -> Product Name String ("USB COURSE")
-        140 => x"16",           -- bLength -> Size of our DESCRIPTOR
+        -- STRING DESCRIPTOR AT STRING INDEX 2 -> Product Name String ("FPGA USB")
+        140 => x"12",           -- bLength -> Size of our DESCRIPTOR (2 + 8 characters x 2 bytes = 18)
         141 => x"03",           -- bDescriptorType -> 0x03 -> Means this is a String DESCRIPTOR
-        142 => x"55",           -- U 
+        142 => x"46",           -- F
         143 => x"00",           -- ^ MSB
-        144 => x"53",           -- S 
+        144 => x"50",           -- P
         145 => x"00",           -- ^ MSB
-        146 => x"42",           -- B 
+        146 => x"47",           -- G
         147 => x"00",           -- ^ MSB
-        148 => x"20",           -- Space
+        148 => x"41",           -- A
         149 => x"00",           -- ^ MSB
-        150 => x"43",           -- C 
+        150 => x"20",           -- Space
         151 => x"00",           -- ^ MSB
-        152 => x"4F",           -- O 
+        152 => x"55",           -- U
         153 => x"00",           -- ^ MSB
-        154 => x"55",           -- U 
+        154 => x"53",           -- S
         155 => x"00",           -- ^ MSB
-        156 => x"52",           -- R 
+        156 => x"42",           -- B
         157 => x"00",           -- ^ MSB
-        158 => x"53",           -- S 
-        159 => x"00",           -- ^ MSB
-        160 => x"45",           -- E 
-        161 => x"00",           -- ^ MSB
         
         -- STRING DESCRIPTOR AT STRING INDEX 3 -> Serial Number String ("123")
         170 => x"08",           -- bLength -> Size of our DESCRIPTOR
