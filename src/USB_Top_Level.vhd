@@ -67,6 +67,7 @@ architecture rtl of USB_Top_Level is
         SM_SEND_ACK,             
         SM_SEND_NACK,
         SM_SEND_STALL,
+        SM_STALL_AFTER_DATA,
         SM_WAIT_FOR_TX_COMPLETE,
         SM_SEND_ZERO_LENGTH_PACKET,
         SM_GET_DESCRIPTOR,               
@@ -186,6 +187,9 @@ architecture rtl of USB_Top_Level is
     signal pop_tx_fifo_on_ack  : std_logic;  -- the packet in flight came from the TX FIFO
     signal pkt_desc_addr       : unsigned(7 downto 0);   -- descriptor position at the start of this packet
     signal pkt_desc_sent       : unsigned(11 downto 0);
+    
+    signal ep0_stall          : std_logic;  -- current control request is unsupported: STALL its next EP0 transaction
+    signal desc_pkt_in_flight : std_logic;  -- the packet awaiting ACK is a descriptor packet
             
 begin
 
@@ -421,6 +425,9 @@ begin
             pop_tx_fifo_on_ack <= '0';
             pkt_desc_addr <= (others => '0');
             pkt_desc_sent <= (others => '0');
+            
+            ep0_stall          <= '0';
+            desc_pkt_in_flight <= '0';
         elsif rising_edge(clk_48MHz) then
             -- These signals should default to zero.
             tx_fifo_rd_en <= '0';
@@ -452,9 +459,9 @@ begin
                             
                         when PID_TOKEN_OUT => -- This when the PC(USB Host) wants to send some data to the FPGA (USB Device)
                             case TOKEN_ENDP Is
-                                when "0000" => SMState <= SM_ERROR;
+                                when "0000" => SMState <= SM_STALL_AFTER_DATA;   -- OUT to EP0 outside a control transfer: wait for the host's data packet, then STALL it.
                                 when "0001" => SMState <= SM_GET_DATA_FROM_HOST; -- This is when we receive UART transmit data from the PC.
-                                when others => SMState <= SM_ERROR;
+                                when others => SMState <= SM_STALL_AFTER_DATA;   -- No such OUT endpoint: wait for the host's data packet, then STALL it.
                             end case;
                             
                         when PID_TOKEN_IN => -- This is the PC Host is requesting some data from the FPGA (device)
@@ -480,7 +487,8 @@ begin
                     Setup_Data_Packet_wLength <= rx_message(79 downto 64); -- Offset 4
                     
                     SMNextState <= SM_PROCESS_SETUP_REQUEST;
-                    if rx_token_event = '1' then
+                    ep0_stall <= '0';
+                    if rx_token_event = '1' and TOKEN_PID = PID_TOKEN_DATA0 then
                         SMState <= SM_SEND_ACK;
                     end if;
                 
@@ -512,7 +520,12 @@ begin
                             when USB_bRQST_SET_INTERFACE     => SMState <= SM_WAIT_CONTROL_TRANSFER; -- No action is taken
                             when USB_bRQST_CDC_SET_LINE_CODING => SMState <= SM_WAIT_CONTROL_TRANSFER; 
                             when USB_bRQST_CDC_SET_CONTROL_LINE_STATE => SMState <= SM_SET_CONTROL_LINE_STATE;
-                            when others => SMState <= SM_ERROR;
+                            when others => 
+                                -- Unsupported request. Don't STALL now: nothing has asked us to transmit.
+                                -- Flag it, and STALL the next EP0 transaction (data stage OUT or status stage IN)
+                                -- from SM_WAIT_CONTROL_TRANSFER.
+                                SMState <= SM_WAIT_CONTROL_TRANSFER; 
+                                ep0_stall <= '1'; -- STALL the data or status stage
                         end case;
                     else
                         -- Control in transfer (Data from  device to host)
@@ -543,30 +556,52 @@ begin
                 when SM_WAIT_CONTROL_TRANSFER =>
                     SMNextState <= SM_WAIT_CONTROL_TRANSFER;
                     if rx_token_event = '1' then
-                        case TOKEN_PID is
-                            when PID_TOKEN_OUT =>
-                                case Setup_Direction is
-                                    when DIR_OUT => SMState <= SM_RESPOND_TO_CONTROL_OUT_TOKEN; -- More OUT data being sent by the host to the device (we are in a CNTRL out transfer)
-                                    when DIR_IN  => SMState <= SM_END_CONTROL_TRANSFER; -- The PC wants to terminate the control IN transfer
-                                    when others =>
-                                end case;
-                                
-                            when PID_TOKEN_IN =>
-                                if TOKEN_ENDP = "0000" then
-                                    -- The PC is requesting data from EP0, then we proceed to process and then service this request.
+                        if TOKEN_ENDP /= "0000" then
+                            -- Bulk/interrupt traffic interleaved with the control transfer.
+                            -- Service it, then return here (SMNextState).
+                            case TOKEN_PID is
+                                when PID_TOKEN_IN =>
+                                    case TOKEN_ENDP is
+                                        when "0001" => SMState <= SM_SEND_DATA_TO_HOST;
+                                        when "0010" => SMState <= SM_SEND_SERIAL_STATUS;
+                                        when others => SMState <= SM_SEND_STALL;
+                                    end case;
+                                when PID_TOKEN_OUT =>
+                                    case TOKEN_ENDP is
+                                        when "0001" => SMState <= SM_GET_DATA_FROM_HOST;
+                                        when others => SMState <= SM_STALL_AFTER_DATA;
+                                    end case;
+                                when others =>
+                            end case;
+
+                        elsif ep0_stall = '1' then
+                            -- Unsupported request: STALL the next EP0 transaction.
+                            case TOKEN_PID is
+                                when PID_TOKEN_IN  => SMState <= SM_SEND_STALL;
+                                when PID_TOKEN_OUT => SMState <= SM_STALL_AFTER_DATA;
+                                when others =>
+                            end case;
+
+                        else
+                            case TOKEN_PID is
+                                when PID_TOKEN_OUT =>
                                     case Setup_Direction is
-                                        when DIR_OUT => SMState <= SM_END_CONTROL_TRANSFER; -- The PC wants to terminate the control OUT transfer
-                                        when DIR_IN  => SMState <= SM_RESPOND_TO_CONTROL_IN_TOKEN; -- The PC wants more data from the device (we are in a CNTRL IN transfer)
+                                        when DIR_OUT => SMState <= SM_RESPOND_TO_CONTROL_OUT_TOKEN; -- More OUT data (CNTRL OUT transfer)
+                                        when DIR_IN  => SMState <= SM_END_CONTROL_TRANSFER;         -- Status stage of a CNTRL IN transfer
                                         when others =>
                                     end case;
-                                else
-                                    -- We will respond with a negative ack if the PC is requesting data from EP1 or EP2.
-                                    SMState <= SM_SEND_NACK;
-                                end if;
-                                
-                            when others => 
-                                SMState <= SM_ERROR;
-                        end case;
+
+                                when PID_TOKEN_IN =>
+                                    case Setup_Direction is
+                                        when DIR_OUT => SMState <= SM_END_CONTROL_TRANSFER;         -- Status stage of a CNTRL OUT transfer
+                                        when DIR_IN  => SMState <= SM_RESPOND_TO_CONTROL_IN_TOKEN;  -- More data (CNTRL IN transfer)
+                                        when others =>
+                                    end case;
+
+                                when others =>
+                                -- Ignore stray DATA packets. SETUP is handled after the case statement.
+                            end case;
+                        end if;
                     end if;
       
                 when SM_END_CONTROL_TRANSFER =>
@@ -629,6 +664,13 @@ begin
                     tx_bits <= 8;
                     crc_bits <= 0;
 
+                when SM_STALL_AFTER_DATA =>
+                    -- The host is sending a data packet after its OUT token. Wait for it,
+                    -- then answer with STALL rather than talking over it.
+                    if rx_token_event = '1' then
+                        SMState <= SM_SEND_STALL;
+                    end if;
+                    
                 when SM_WAIT_FOR_TX_COMPLETE =>
                     tx_new_message_rdy <= '0';
                     
@@ -653,6 +695,10 @@ begin
                     
                     case Descriptor_Type_Requested is
                         when W_VAL_GET_DEVICE_DESCRIPTOR | W_VAL_GET_CONFIGURATION_DESCRIPTOR | W_VAL_GET_STRING_DESCRIPTOR =>
+                            -- The packet we are about to send is a descriptor packet. If the host does not ACK it,
+                            -- SM_WAIT_FOR_ACK_FROM_HOST restores the descriptor position from pkt_desc_addr/pkt_desc_sent.
+                            desc_pkt_in_flight <= '1';
+                            
                             if descriptor_bytes_sent > descriptor_size or descriptor_bytes_sent > unsigned(Setup_Data_Packet_wLength(11 downto 0)) then
                             -- All bytes were already sent and the last packet was a full 8 bytes, so the host is asking
                             -- for more. Answer with a zero length packet to end the data stage.
@@ -772,20 +818,21 @@ begin
                     if tx_fifo_empty = '0' then
                         -- We reach here when we have some data in the FIFO
                         tx_bits <= 8 + to_integer(tx_fifo_bits); -- We add the number of valid bits in tx_fifo_bits with 8 to calculate the tx_bits
-                        pop_tx_fifo_on_ack <= '1'; -- We assert fifo read enable to allow the FIFO to update its pointers.
+                        pop_tx_fifo_on_ack <= '1'; -- Pop the FIFO only once the host ACKs (see SM_WAIT_FOR_ACK_FROM_HOST)
                     else
                     -- We reach here when the FIFO is empty -> no data available.
-                        tx_bits <= 8; -- We are simply sending a data packet with only the DATA1 PID value and no bytes in the data field. This is a zero length packet.
+                        tx_bits <= 8; -- We are simply sending a data packet with only the DATA0/DATA1 PID value and no bytes in the data field. This is a zero length packet.
                         pop_tx_fifo_on_ack <= '0';
                     end if;
 
                 when SM_GET_DATA_FROM_HOST =>
                     -- The data from the host is now available in rx_message.
-                    -- All we have to do is to now store this data in teh RX FIFO.
+                    -- All we have to do is to now store this data in the RX FIFO.
                     -- Therefore, we need to pulse the rx_fifo_wen signal.
+                    -- SMNextState is left as it is: SM_IDLE if we came from SM_IDLE, or
+                    -- SM_WAIT_CONTROL_TRANSFER if this OUT arrived during a control transfer.
                     if rx_token_event = '1' then 
                         SMState <= SM_SEND_ACK;
-                        SMNextState <= SM_IDLE;
                         rx_fifo_wen <= '1';
                     end if;
                 
@@ -794,21 +841,27 @@ begin
 
                     if rx_ack = '1' then
                         -- Host has the packet: commit it.
-                        ack_received       <= '1';                -- toggles the data PID
-                        tx_fifo_rd_en      <= pop_tx_fifo_on_ack; -- release the FIFO word only now
+                        ack_received       <= '1';                    -- toggles the data PID
+                        tx_fifo_rd_en      <= pop_tx_fifo_on_ack;     -- release the FIFO word only now
                         pop_tx_fifo_on_ack <= '0';
-                        MY_USB_ADDRESS     <= MY_LATCHED_USB_ADDRESS; -- see note below
+                        desc_pkt_in_flight <= '0';
+                        MY_USB_ADDRESS     <= MY_LATCHED_USB_ADDRESS; -- New address takes effect only when the status stage is ACKed (USB 2.0 9.4.6)
                         SMState            <= SMNextState;
 
                     elsif process_new_rx_msg = '1' then
                         -- A token instead of an ACK: the host did not get our packet
                         -- (or we missed its ACK). Undo progress, keep the toggle,
                         -- and pass the token to the state that handles it.
-                        descriptor_addr       <= pkt_desc_addr;
-                        descriptor_bytes_sent <= pkt_desc_sent;
-                        pop_tx_fifo_on_ack    <= '0';
-                        replay_token          <= '1';
-                        SMState               <= SMNextState;
+                        if desc_pkt_in_flight = '1' then
+                            -- Only rewind the descriptor if the un-ACKed packet was a descriptor packet.
+                            -- A bulk/interrupt packet interleaved with a GET_DESCRIPTOR must not rewind it.
+                            descriptor_addr       <= pkt_desc_addr;
+                            descriptor_bytes_sent <= pkt_desc_sent;
+                        end if;
+                        desc_pkt_in_flight <= '0';
+                        pop_tx_fifo_on_ack <= '0';
+                        replay_token       <= '1';
+                        SMState            <= SMNextState;
                     end if;
                 
                 when SM_ERROR =>
@@ -818,6 +871,14 @@ begin
                     SMState <= SM_ERROR;
                     
             end case;
+            
+            -- A SETUP token is always accepted, whatever state we are in, and aborts any
+            -- control transfer in progress (USB 2.0 8.5.3).
+            if rx_token_event = '1' and TOKEN_PID = PID_TOKEN_SETUP then
+                SMState            <= SM_WAIT_FOR_SETUP_REQUEST_DATA_PACKET;
+                tx_new_message_rdy <= '0';
+                rx_fifo_wen        <= '0';
+            end if;
             
         end if;
     end process;
