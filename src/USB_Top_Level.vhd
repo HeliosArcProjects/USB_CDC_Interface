@@ -203,6 +203,9 @@ architecture rtl of USB_Top_Level is
     signal tx_ending                : std_logic;            -- tx_complete seen, counting down the guard time
     signal tx_holdoff               : unsigned(4 downto 0); -- guard time after tx_complete (32 clocks)
     
+    signal DATA_PID_EP1_OUT         : std_logic_vector(7 downto 0); -- expected PID of the next EP1 OUT data packet
+    signal ep1_out_accepted         : std_logic;                    -- 1-cycle pulse: a new EP1 OUT packet was stored
+    
 begin
 
     fpga_rst <= not(rst_counter(rst_counter'left));
@@ -378,6 +381,7 @@ begin
             DATA_PID_EP0 <= PID_TOKEN_DATA1;
             DATA_PID_EP1 <= PID_TOKEN_DATA0;
             DATA_PID_EP2 <= PID_TOKEN_DATA0;
+            DATA_PID_EP1_OUT <= PID_TOKEN_DATA0;
         elsif rising_edge(clk_48MHz) then
         
             -- SET_CONFIGURATION resets the EP1/EP2 data PIDs to DATA0 (USB 2.0 9.4.7).
@@ -391,6 +395,14 @@ begin
                     when "0010" => if DATA_PID_EP2 = PID_TOKEN_DATA1 then DATA_PID_EP2 <= PID_TOKEN_DATA0; else DATA_PID_EP2 <= PID_TOKEN_DATA1; end if;
                     when others =>
                 end case;
+            end if;
+            
+            -- EP1 OUT: the expected PID starts at DATA0 after SET_CONFIGURATION and flips each time
+            -- we accept (store and ACK) a new packet.
+            if SMState = SM_SET_CONFIGURATION then
+                DATA_PID_EP1_OUT <= PID_TOKEN_DATA0;
+            elsif ep1_out_accepted = '1' then
+                if DATA_PID_EP1_OUT = PID_TOKEN_DATA1 then DATA_PID_EP1_OUT <= PID_TOKEN_DATA0; else DATA_PID_EP1_OUT <= PID_TOKEN_DATA1; end if;
             end if;
             
             -- Each time the FPGA receives an ACK from the HOST, we need to toggle the corresponding end point data PID value
@@ -461,11 +473,14 @@ begin
             serial_errors_pending <= (others => '0');
             serial_errors_sent    <= (others => '0');
             serial_pkt_in_flight  <= '0';
+            
+            ep1_out_accepted <= '0';
         elsif rising_edge(clk_48MHz) then
             -- These signals should default to zero.
             tx_fifo_rd_en <= '0';
             ack_received  <= '0';
             replay_token  <= '0';
+            ep1_out_accepted <= '0';
             
             -- Latch UART error events until a SERIAL_STATE notification carrying them is ACKed.
             serial_errors_pending <= serial_errors_pending or (bOverrun & bParity & bFraming);
@@ -885,13 +900,17 @@ begin
 
                 when SM_GET_DATA_FROM_HOST =>
                     -- The data from the host is now available in rx_message.
-                    -- All we have to do is to now store this data in the RX FIFO.
-                    -- Therefore, we need to pulse the rx_fifo_wen signal.
                     -- SMNextState is left as it is: SM_IDLE if we came from SM_IDLE, or
                     -- SM_WAIT_CONTROL_TRANSFER if this OUT arrived during a control transfer.
                     if rx_token_event = '1' then 
                         SMState <= SM_SEND_ACK;
-                        rx_fifo_wen <= '1';
+                        if TOKEN_PID = DATA_PID_EP1_OUT then
+                            -- New packet: store it and flip the expected PID.
+                            rx_fifo_wen      <= '1';
+                            ep1_out_accepted <= '1';
+                        end if;
+                        -- Otherwise this is a retry of a packet we already stored (our ACK was lost).
+                        -- ACK it again so the host moves on, but discard the data.
                     end if;
                 
                 when SM_WAIT_FOR_ACK_FROM_HOST =>
