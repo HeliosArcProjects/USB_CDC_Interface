@@ -6,8 +6,19 @@ On the FPGA side it presents two simple byte FIFOs (transmit and receive), the h
 
 ---
 
+## Learn to build it from scratch
+
+🎓 **Udemy course: [Build a USB CDC Device in VHDL – From Scratch on an FPGA](https://www.udemy.com/course/usb-cdc-device-design-in-vhdl-from-first-principles/)**
+
+Want to understand how every part of this core works? The course walks you through designing a USB full-speed CDC device in VHDL from first principles, from the bit-level transceiver and enumeration through to a working virtual COM port.
+
+The course takes you very close to the design in this repository. Since it was recorded, the repository has gained further improvements, such as retries, flow control, data-toggle checking and `SERIAL_STATE` notifications. Use the course to learn how it all works, and this repository as the latest reference design.
+
+---
+
 ## Contents
 
+- [Learn to build it from scratch](#learn-to-build-it-from-scratch)
 - [Features](#features)
 - [Block diagram](#block-diagram)
 - [Source files](#source-files)
